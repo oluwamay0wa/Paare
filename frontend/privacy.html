@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Paáré</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="/" class="brand brand-link">
+        <span class="hex-badge">⬡</span>
+        <div>
+          <h1>PAÁRÉ</h1>
+          <p class="subtitle">Digital Footprint Discovery &amp; Erasure Engine</p>
+        </div>
+      </a>
+      <a href="/" class="btn btn-secondary btn-sm">← Back to Dashboard</a>
+    </div>
+  </header>
+
+  <main class="container legal-container">
+    <article class="card legal-card">
+      <h2>Privacy Policy</h2>
+      <p class="legal-meta">Last Updated: December 2026</p>
+
+      <section>
+        <h3>1. Privacy-First Architecture</h3>
+        <p>
+          Paáré is built to reduce your digital footprint, not expand it. We do not maintain a user database, require account registration, or permanently store your scan queries or discovered URLs on our servers.
+        </p>
+      </section>
+
+      <section>
+        <h3>2. Information Processed During a Scan</h3>
+        <p>
+          When you initiate a scan, the name, usernames, email address, and optional keywords you enter are processed transiently in server memory solely to execute web discovery queries and generate classification and removal templates.
+        </p>
+      </section>
+
+      <section>
+        <h3>3. Third-Party Processors</h3>
+        <p>
+          To perform discovery and classification, your search inputs and discovered public snippets are transmitted securely over HTTPS to:
+        </p>
+        <ul>
+          <li><strong>DuckDuckGo Search:</strong> Used to query publicly indexed web pages.</li>
+          <li><strong>Google Gemini API:</strong> Used to classify URL removability and draft removal requests.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h3>4. Local Browser Storage</h3>
+        <p>
+          Your scan results and removal progress statuses (<em>Found</em>, <em>Requested</em>, <em>Removed</em>) are stored exclusively inside your own browser's <code>localStorage</code> so you can track progress across refreshes. You can wipe this data at any time by clicking <strong>Clear Saved Scan</strong> on the dashboard.
+        </p>
+      </section>
+
+      <section>
+        <h3>5. Server Logs &amp; Rate Limiting</h3>
+        <p>
+          Temporary IP addresses may be processed in memory for rate-limiting and abuse prevention, and standard HTTP access logs may be retained briefly by our hosting provider (Render) for operational security.
+        </p>
+      </section>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>© 2026 <strong>Oluwamayowa</strong>. All rights reserved.</span>
+      <nav class="footer-links">
+        <a href="/">Dashboard</a>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

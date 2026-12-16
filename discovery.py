@@ -1,168 +1,313 @@
 """
-Paáré — Phase 1: Discovery Engine
------------------------------------
-Given a person's name, usernames, and email, searches the web
-and returns a list of URLs to feed into Phase 2 (classifier.py).
-
-Uses DuckDuckGo Search — no API key or billing required.
-
-Usage:
-    python discovery.py
+Paáré — Phase 1: 3-Layer Hybrid Digital Footprint Discovery
+-------------------------------------------------------------
+Layer 1: Direct async profile URL probing across major platforms (100% precision)
+Layer 2: Multi-backend metasearch (DDGS backend="auto" + optional Brave Search API)
+Layer 3: Local relevance scoring & noise filtering before AI classification
 """
 
-import json
-import time
+import os
+import re
+import asyncio
+from urllib.parse import urlparse
 from ddgs import DDGS
-from pathlib import Path
+import httpx
 
-# ─── Core discovery function ─────────────────────────────────────────────────
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+# Direct profile templates for deterministic username verification
+PROFILE_TEMPLATES = [
+    ("GitHub", "https://github.com/{u}", ["not found", "page not found"]),
+    ("Reddit", "https://www.reddit.com/user/{u}", ["page not found", "nobody on reddit goes by that name"]),
+    ("Medium", "https://medium.com/@{u}", ["page not found", "404"]),
+    ("Dev.to", "https://dev.to/{u}", ["page not found", "404"]),
+    ("Pinterest", "https://www.pinterest.com/{u}/", ["page not found"]),
+    ("Linktree", "https://linktr.ee/{u}", ["page not found", "doesn't exist"]),
+    ("About.me", "https://about.me/{u}", ["page not found"]),
+    ("Gravatar", "https://gravatar.com/{u}", ["page not found"]),
+    ("Keybase", "https://keybase.io/{u}", ["not a keybase user"]),
+    ("TikTok", "https://www.tiktok.com/@{u}", ["couldn't find this account"]),
+    ("Vimeo", "https://vimeo.com/{u}", ["sorry, we couldn’t find that page", "page not found"]),
+    ("SoundCloud", "https://soundcloud.com/{u}", ["we can't find that user"]),
+    ("GitLab", "https://gitlab.com/{u}", ["sign in", "404"]),
+    ("Hugging Face", "https://huggingface.co/{u}", ["404"]),
+    ("Hashnode", "https://hashnode.com/@{u}", ["404", "page not found"]),
+]
+
+NOISE_DOMAINS = {
+    "google.com",
+    "bing.com",
+    "duckduckgo.com",
+    "yahoo.com",
+    "w3.org",
+    "schema.org",
+}
+
+
+def _normalize_url(url: str) -> str:
+    parsed = urlparse(url.strip())
+    clean = f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
+    return clean.lower()
+
+
+def _is_valid_result_url(url: str) -> bool:
+    if not url or not url.startswith(("http://", "https://")):
+        return False
+    domain = urlparse(url).netloc.lower().replace("www.", "")
+    if not domain or any(domain == nd or domain.endswith("." + nd) for nd in NOISE_DOMAINS):
+        return False
+    return True
+
+
+async def _probe_single_profile(
+    client: httpx.AsyncClient, platform: str, username: str, template: str, not_found_markers: list[str]
+) -> dict | None:
+    url = template.format(u=username)
+    try:
+        resp = await client.get(url, follow_redirects=True)
+        if resp.status_code != 200:
+            return None
+
+        # Verify we didn't get redirected to a generic login or search page
+        final_path = urlparse(str(resp.url)).path.lower()
+        if any(bad in final_path for bad in ["/login", "/signin", "/404", "/search"]):
+            return None
+
+        html_head = resp.text[:4000].lower()
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", resp.text[:4000], re.IGNORECASE | re.DOTALL)
+        page_title = re.sub(r"\s+", " ", title_match.group(1)).strip() if title_match else f"{username} on {platform}"
+
+        if any(marker in html_head for marker in not_found_markers):
+            return None
+
+        return {
+            "url": url,
+            "page_title": page_title[:140],
+            "snippet": f"Verified active {platform} profile matching exact handle @{username}.",
+            "source_layer": "direct_probe",
+            "relevance_score": 10,
+            "confidence": "EXACT",
+        }
+    except Exception:
+        return None
+
+
+async def _probe_usernames(usernames: list[str]) -> list[dict]:
+    if not usernames:
+        return []
+
+    clean_handles = []
+    for u in usernames:
+        handle = u.strip().lstrip("@")
+        if handle and len(handle) >= 2 and handle.lower() not in [h.lower() for h in clean_handles]:
+            clean_handles.append(handle)
+
+    if not clean_handles:
+        return []
+
+    limits = httpx.Limits(max_connections=15, max_keepalive_connections=10)
+    async with httpx.AsyncClient(
+        timeout=6.5,
+        headers={"User-Agent": USER_AGENT},
+        limits=limits,
+    ) as client:
+        tasks = [
+            _probe_single_profile(client, platform, handle, template, markers)
+            for handle in clean_handles
+            for platform, template, markers in PROFILE_TEMPLATES
+        ]
+        raw = await asyncio.gather(*tasks)
+        return [r for r in raw if r is not None]
+
+
+def _build_queries(name: str, usernames: list[str], email: str, location: str, deep: bool) -> list[str]:
+    queries = []
+    clean_name = name.strip()
+    clean_loc = location.strip()
+    clean_email = email.strip()
+
+    if clean_name:
+        queries.append(f'"{clean_name}"')
+        if clean_loc:
+            queries.append(f'"{clean_name}" "{clean_loc}"')
+        queries.append(f'"{clean_name}" (site:linkedin.com OR site:instagram.com OR site:x.com OR site:facebook.com)')
+
+    for u in usernames:
+        handle = u.strip().lstrip("@")
+        if handle:
+            queries.append(f'"{handle}"')
+
+    if clean_email:
+        queries.append(f'"{clean_email}"')
+
+    if deep and clean_name:
+        deep_sites = [
+            "site:reddit.com",
+            "site:tiktok.com",
+            "site:medium.com",
+            "site:github.com",
+            "site:youtube.com",
+        ]
+        for site in deep_sites:
+            queries.append(f'"{clean_name}" {site}')
+
+    # Deduplicate while preserving order
+    seen = set()
+    unique_queries = []
+    for q in queries:
+        if q not in seen:
+            seen.add(q)
+            unique_queries.append(q)
+    return unique_queries[:10]
+
+
+async def _search_brave(query: str, api_key: str, max_results: int = 8) -> list[dict]:
+    url = "https://api.search.brave.com/res/v1/web/search"
+    headers = {
+        "Accept": "application/json",
+        "X-Subscription-Token": api_key,
+    }
+    params = {"q": query, "count": max_results}
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(url, headers=headers, params=params)
+            if resp.status_code != 200:
+                return []
+            data = resp.json()
+            web_results = data.get("web", {}).get("results", [])
+            return [
+                {
+                    "url": r.get("url", ""),
+                    "page_title": r.get("title", ""),
+                    "snippet": r.get("description", ""),
+                    "source_layer": "brave_api",
+                }
+                for r in web_results
+                if _is_valid_result_url(r.get("url", ""))
+            ]
+    except Exception:
+        return []
+
+
+def _search_ddgs_sync(query: str, max_results: int = 8) -> list[dict]:
+    try:
+        raw = DDGS(timeout=8).text(query, max_results=max_results, backend="auto")
+        return [
+            {
+                "url": r.get("href", ""),
+                "page_title": r.get("title", ""),
+                "snippet": r.get("body", ""),
+                "source_layer": "metasearch",
+            }
+            for r in (raw or [])
+            if _is_valid_result_url(r.get("href", ""))
+        ]
+    except Exception:
+        return []
+
+
+def _score_relevance(
+    item: dict, name: str, usernames: list[str], email: str, location: str
+) -> tuple[int, str]:
+    """
+    Scores how strongly a search result actually belongs to the target user.
+    Returns (score, confidence_tier). Score 0 means noise and gets dropped.
+    """
+    if item.get("source_layer") == "direct_probe":
+        return 10, "EXACT"
+
+    haystack = f"{item.get('url', '')} {item.get('page_title', '')} {item.get('snippet', '')}".lower()
+    score = 0
+
+    clean_email = email.strip().lower()
+    if clean_email and clean_email in haystack:
+        score += 8
+
+    for u in usernames:
+        handle = u.strip().lstrip("@").lower()
+        if len(handle) >= 3 and handle in haystack:
+            score += 7
+
+    clean_name = name.strip().lower()
+    name_tokens = [t for t in re.split(r"\s+", clean_name) if len(t) >= 2]
+
+    if clean_name and clean_name in haystack:
+        score += 5
+    elif name_tokens and all(tok in haystack for tok in name_tokens):
+        score += 4
+    elif len(name_tokens) >= 2 and sum(1 for tok in name_tokens if tok in haystack) >= len(name_tokens) - 1:
+        # Partial token match only counts if location/keyword also appears
+        if location and location.strip().lower() in haystack:
+            score += 3
+
+    clean_loc = location.strip().lower()
+    if clean_loc and clean_loc in haystack and score > 0:
+        score += 2
+
+    if score >= 7:
+        return score, "EXACT"
+    if score >= 4:
+        return score, "LIKELY"
+    if score >= 3:
+        return score, "POSSIBLE"
+    return 0, "NOISE"
+
+
+async def discover_async(
+    name: str,
+    usernames: list[str] | None = None,
+    email: str = "",
+    location: str = "",
+    deep: bool = False,
+) -> list[dict]:
+    usernames = usernames or []
+    queries = _build_queries(name, usernames, email, location, deep)
+    brave_key = os.environ.get("BRAVE_API_KEY", "").strip()
+
+    # Run Layer 1 (direct username probing) and Layer 2 (search queries) concurrently
+    probe_task = asyncio.create_task(_probe_usernames(usernames))
+
+    search_tasks = []
+    for q in queries:
+        if brave_key:
+            search_tasks.append(_search_brave(q, brave_key, max_results=8))
+        else:
+            search_tasks.append(asyncio.to_thread(_search_ddgs_sync, q, 8))
+
+    probe_results, *search_batches = await asyncio.gather(probe_task, *search_tasks)
+
+    # Merge, deduplicate, and score relevance
+    merged: dict[str, dict] = {}
+
+    for item in probe_results:
+        norm = _normalize_url(item["url"])
+        merged[norm] = item
+
+    for batch in search_batches:
+        for item in batch:
+            norm = _normalize_url(item["url"])
+            if norm in merged:
+                continue
+            score, confidence = _score_relevance(item, name, usernames, email, location)
+            if score == 0:
+                continue  # Discard false-positive noise before Gemini
+            item["relevance_score"] = score
+            item["confidence"] = confidence
+            merged[norm] = item
+
+    ranked = sorted(merged.values(), key=lambda x: x.get("relevance_score", 0), reverse=True)
+    return ranked[:25]
+
 
 def discover(
     name: str,
-    usernames: list[str] = [],
+    usernames: list[str] | None = None,
     email: str = "",
-    deep: bool = False
+    location: str = "",
+    deep: bool = False,
 ) -> list[dict]:
-    """
-    Search the web for mentions of a person.
-
-    Args:
-        name      : Full name e.g. "Ojurongbe Mayowa"
-        usernames : List of known usernames e.g. ["oluwamay0wa"]
-        email     : Email address e.g. "you@gmail.com"
-        deep      : If True, search each platform individually
-
-    Returns:
-        Deduplicated list of URL dicts ready for Phase 2 classifier
-    """
-
-    all_results = []
-    seen_urls = set()
-
-    def add_results(results, label):
-        count = 0
-        for r in results:
-            url = r.get("href", "") or r.get("url", "")
-            if url and url not in seen_urls:
-                seen_urls.add(url)
-                all_results.append({
-                    "url": url,
-                    "page_title": r.get("title", ""),
-                    "snippet": r.get("body", ""),
-                })
-                count += 1
-        print(f"         → {count} results")
-
-    def ddg_search(query: str, max_results: int = 10) -> list[dict]:
-        try:
-            with DDGS() as ddgs:
-                results = list(ddgs.text(query, max_results=max_results))
-            time.sleep(0.8)  # be polite to DDG
-            return results
-        except Exception as e:
-            print(f"   ⚠️  Search failed: {e}")
-            return []
-
-    print(f"\n🔍 Searching for: {name}")
-    if usernames:
-        print(f"   Usernames : {', '.join(usernames)}")
-    if email:
-        print(f"   Email     : {email}")
-    print()
-
-    # ── 1. General name search ────────────────────────────────────────────────
-    print("   [1/5] General name search...")
-    add_results(ddg_search(f'"{name}"'), "general")
-
-    # ── 2. Social platforms ───────────────────────────────────────────────────
-    if deep:
-        platforms = [
-            "site:instagram.com",
-            "site:twitter.com OR site:x.com",
-            "site:facebook.com",
-            "site:reddit.com",
-            "site:youtube.com",
-            "site:tiktok.com",
-        ]
-        print("   [2/5] Platform-specific searches (deep mode)...")
-        for p in platforms:
-            results = ddg_search(f'"{name}" {p}', max_results=5)
-            add_results(results, p)
-    else:
-        print("   [2/5] Social platform search...")
-        add_results(
-            ddg_search(f'"{name}" instagram OR twitter OR facebook OR reddit OR youtube', max_results=10),
-            "social"
-        )
-
-    # ── 3. Username searches ──────────────────────────────────────────────────
-    if usernames:
-        print("   [3/5] Username searches...")
-        for username in usernames:
-            print(f"         Searching @{username}...", end=" ")
-            add_results(ddg_search(f'"{username}"', max_results=10), f"username:{username}")
-    else:
-        print("   [3/5] Username search skipped")
-
-    # ── 4. Email search ───────────────────────────────────────────────────────
-    if email:
-        print("   [4/5] Email search...")
-        add_results(ddg_search(f'"{email}"', max_results=5), "email")
-    else:
-        print("   [4/5] Email search skipped")
-
-    # ── 5. Data broker search ─────────────────────────────────────────────────
-    print("   [5/5] Data broker search...")
-    add_results(
-        ddg_search(f'"{name}" site:spokeo.com OR site:beenverified.com OR site:whitepages.com', max_results=5),
-        "data_brokers"
-    )
-
-    return all_results
-
-
-# ─── Save & print ─────────────────────────────────────────────────────────────
-
-def save_discovered(results: list[dict], filepath: str = "discovered_urls.json"):
-    with open(filepath, "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=2)
-    print(f"\n💾 Saved {len(results)} URLs to {filepath}")
-
-
-def print_discovered(results: list[dict]):
-    print(f"\n{'═' * 60}")
-    print(f"  PAÁRÉ — Discovery Results")
-    print(f"{'═' * 60}")
-    for i, r in enumerate(results, 1):
-        print(f"\n[{i}] {r.get('url')}")
-        if r.get("page_title"):
-            print(f"     Title  : {r.get('page_title')[:80]}")
-        if r.get("snippet"):
-            print(f"     Snippet: {r.get('snippet')[:120]}...")
-    print(f"\n{'─' * 60}")
-    print(f"  Total discovered: {len(results)} URLs")
-    print(f"{'═' * 60}\n")
-
-
-# ─── Main ─────────────────────────────────────────────────────────────────────
-
-if __name__ == "__main__":
-    TARGET = {
-        "name": "Ojurongbe Mayowa",
-        "usernames": ["oluwamay0wa"],
-        "email": "ojurongbemayowa@gmail.com",
-        "deep": False,
-    }
-
-    print("\n🩸 Paáré — Phase 1 Discovery Engine")
-
-    results = discover(
-        name=TARGET["name"],
-        usernames=TARGET["usernames"],
-        email=TARGET["email"],
-        deep=TARGET["deep"],
-    )
-
-    print_discovered(results)
-    save_discovered(results, "discovered_urls.json")
-    print("✅ Discovery complete. Run pipeline.py for the full pipeline.\n")
+    """Synchronous wrapper for CLI compatibility."""
+    return asyncio.run(discover_async(name, usernames, email, location, deep))

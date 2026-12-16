@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Paáré — Reclaim Your Digital Footprint</title>
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="/" class="brand brand-link">
+        <div class="logo-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2.5C12 2.5 5 10.2 5 15.2C5 19.066 8.13401 22.2 12 22.2C15.866 22.2 19 19.066 19 15.2C19 10.2 12 2.5 12 2.5Z" fill="url(#dropGrad)" stroke="#fca5a5" stroke-width="1.2"/>
+            <path d="M9.2 15.5C9.2 17.1 10.4 18.4 12 18.5" stroke="#fff1f2" stroke-width="1.5" stroke-linecap="round" opacity="0.75"/>
+            <defs>
+              <linearGradient id="dropGrad" x1="12" y1="2.5" x2="12" y2="22.2" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#f43f5e"/>
+                <stop offset="1" stop-color="#9f1239"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div>
+          <h1>Paáré</h1>
+          <p class="subtitle">Digital Footprint Discovery &amp; Erasure</p>
+        </div>
+      </a>
+      <div class="topbar-actions">
+        <button type="button" id="showWelcomeBtn" class="btn btn-ghost btn-sm">How it works</button>
+        <div class="server-pill" id="serverStatus">
+          <span class="dot"></span>
+          <span id="serverStatusText">Connecting...</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Welcome / Onboarding Screen -->
+    <section id="welcomeScreen" class="welcome-hero">
+      <div class="welcome-card">
+        <span class="eyebrow">PAÁRÉ • YORUBA FOR “TO WIPE AWAY”</span>
+        <h2>Clear old posts, exposed profiles, and data broker listings from the web.</h2>
+        <p class="welcome-lead">
+          Your name, old usernames, and email address linger across search engines and people-search directories long after you move on. Paáré finds where your information appears, explains what can legally be removed, and drafts the exact takedown requests for you.
+        </p>
+
+        <div class="pillar-grid">
+          <div class="pillar">
+            <span class="pillar-step">01</span>
+            <h3>Discover</h3>
+            <p>Scans public search indexes, social platforms, and data brokers for your name and handles.</p>
+          </div>
+          <div class="pillar">
+            <span class="pillar-step">02</span>
+            <h3>Evaluate</h3>
+            <p>Scores each link by removal difficulty and identifies applicable privacy laws like GDPR &amp; CCPA.</p>
+          </div>
+          <div class="pillar">
+            <span class="pillar-step">03</span>
+            <h3>Take Down</h3>
+            <p>Generates ready-to-send erasure emails and step-by-step deletion guides stored privately in your browser.</p>
+          </div>
+        </div>
+
+        <div class="welcome-actions">
+          <button type="button" id="startAppBtn" class="btn btn-primary btn-lg">Start Your Footprint Scan →</button>
+          <span class="privacy-note">No account required. Your scan data never leaves your browser session.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Workspace (Hidden until Welcome is dismissed or user has saved scan) -->
+    <div id="appWorkspace" class="hidden">
+      <section class="card search-card">
+        <div class="card-heading">
+          <h2>Run a Footprint Scan</h2>
+          <p>Enter the details you want to check across public search results.</p>
+        </div>
+
+        <form id="scanForm">
+          <div class="form-grid">
+            <div class="field">
+              <label for="fullName">Your Full Name *</label>
+              <input type="text" id="fullName" placeholder="e.g. Aderonke Adeola" required />
+              <span class="hint">Primary name to search across the web</span>
+            </div>
+            <div class="field">
+              <label for="usernames">Usernames / Handles</label>
+              <input type="text" id="usernames" placeholder="e.g. aderonke, ade_dev" />
+              <span class="hint">Separate multiple handles with commas</span>
+            </div>
+            <div class="field">
+              <label for="email">Email Address</label>
+              <input type="email" id="email" placeholder="e.g. you@gmail.com" />
+              <span class="hint">Checks for publicly exposed email mentions</span>
+            </div>
+            <div class="field">
+              <label for="location">City, School, or Keyword</label>
+              <input type="text" id="location" placeholder="e.g. Lagos, Covenant University" />
+              <span class="hint">Filters out other people who share your name</span>
+            </div>
+          </div>
+
+          <div class="form-footer">
+            <label class="checkbox-label">
+              <input type="checkbox" id="deepScan" />
+              <span><strong>Deep Social Scan</strong> — search Instagram, X, LinkedIn, Reddit &amp; TikTok individually</span>
+            </label>
+            <div class="actions-row">
+              <button type="button" id="clearCacheBtn" class="btn btn-ghost hidden">Clear Saved Results</button>
+              <button type="submit" id="scanBtn" class="btn btn-primary">Find My Footprint</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <!-- Live Progress with Timer -->
+      <section id="progressPanel" class="card progress-card hidden">
+        <div class="progress-top">
+          <span id="progressHeadline">Searching public sites...</span>
+          <span class="timer-badge" id="elapsedTimer">0.0s</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+        <div class="stepper">
+          <div class="step" id="step1">
+            <span class="step-num">1</span>
+            <div>
+              <strong>Searching the Web</strong>
+              <small id="step1Text">Waiting...</small>
+            </div>
+          </div>
+          <div class="step" id="step2">
+            <span class="step-num">2</span>
+            <div>
+              <strong>Checking Removability</strong>
+              <small id="step2Text">Waiting...</small>
+            </div>
+          </div>
+          <div class="step" id="step3">
+            <span class="step-num">3</span>
+            <div>
+              <strong>Action Plan Ready</strong>
+              <small id="step3Text">Click any row to draft its removal guide</small>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Friendly Error Banner -->
+      <div id="errorBox" class="error-banner hidden"></div>
+
+      <!-- Results Section -->
+      <section id="resultsSection" class="hidden">
+        <!-- Accuracy Notice -->
+        <div class="accuracy-notice" role="note">
+          <span class="notice-icon" aria-hidden="true">ℹ</span>
+          <p>
+            <strong>Review matches before sending requests:</strong> Public search results can include other people who share your name or similar handles. Check the <em>Match Confidence</em> badge and link URL to confirm it belongs to you.
+          </p>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <span class="stat-label">Total Links Found</span>
+            <strong class="stat-value" id="statTotal">0</strong>
+          </div>
+          <div class="stat-card border-high">
+            <span class="stat-label">Easy to Remove</span>
+            <strong class="stat-value text-high" id="statHigh">0</strong>
+          </div>
+          <div class="stat-card border-medium">
+            <span class="stat-label">Moderate Effort</span>
+            <strong class="stat-value text-medium" id="statMedium">0</strong>
+          </div>
+          <div class="stat-card border-low">
+            <span class="stat-label">Harder / Manual</span>
+            <strong class="stat-value text-low" id="statLow">0</strong>
+          </div>
+          <div class="stat-card border-none">
+            <span class="stat-label">Protected / Public</span>
+            <strong class="stat-value text-none" id="statNone">0</strong>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="filter-pills" id="filterPills">
+            <button class="pill active" data-filter="ALL">All Results</button>
+            <button class="pill" data-filter="HIGH">Easy to Remove</button>
+            <button class="pill" data-filter="MEDIUM">Moderate</button>
+            <button class="pill" data-filter="LOW">Manual</button>
+            <button class="pill" data-filter="NONE">Protected</button>
+          </div>
+          <button id="downloadZipBtn" class="btn btn-secondary">Download All Requests (.zip)</button>
+        </div>
+
+        <div class="table-wrap card">
+          <table>
+            <thead>
+              <tr>
+                <th>Site / Platform</th>
+                <th>What We Found</th>
+                <th>Match Confidence</th>
+                <th>Removal Difficulty</th>
+                <th>Your Progress</th>
+                <th>Next Step</th>
+              </tr>
+            </thead>
+            <tbody id="resultsBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>© 2026 <strong>Oluwamayowa</strong>. All rights reserved.</span>
+      <nav class="footer-links">
+        <a href="/">Dashboard</a>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+      </nav>
+    </div>
+  </footer>
+
+  <!-- Modal for Viewing/Copying Removal Request -->
+  <div id="requestModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span id="modalBadge" class="badge">Easy to Remove</span>
+          <h3 id="modalTitle">Removal Request</h3>
+        </div>
+        <button id="closeModalBtn" class="btn btn-ghost btn-sm">Close ✕</button>
+      </div>
+      <p class="modal-url" id="modalUrl"></p>
+      <div class="modal-tip" id="modalReason"></div>
+      <textarea id="modalContent" rows="12" readonly></textarea>
+      <div class="modal-footer">
+        <button id="copyRequestBtn" class="btn btn-primary">Copy Message</button>
+        <button id="downloadTxtBtn" class="btn btn-secondary">Save as .txt</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

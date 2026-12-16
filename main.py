@@ -1,39 +1,39 @@
 """
-Paáré — REST API
------------------
-FastAPI backend exposing all three phases as HTTP endpoints.
-Collaborators can build any frontend on top of this.
-
-Run with:
-    uvicorn main:app --reload
-
-API Docs (auto-generated):
-    http://localhost:8000/docs
+Paáré — REST API & Web UI Server
+---------------------------------
+Hosts both the FastAPI endpoints and the static HTML/CSS/JS frontend.
 """
 
 import warnings
 warnings.filterwarnings("ignore")
 
-import json
-import time
-import uvicorn
 from pathlib import Path
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 from discovery import discover
+from discovery import discover_async
 from classifier import classify_urls
-from phase3_generator import generate_request, save_request
+from phase3_generator import generate_one_request, generate_all_requests
 
-# ─── App setup ───────────────────────────────────────────────────────────────
+limiter = Limiter(key_func=get_remote_address)
+
 app = FastAPI(
     title="Paáré API",
-    description="AI-powered digital footprint removal tool — REST API",
-    version="1.0.0",
+    description="AI-powered digital footprint removal tool",
+    version="2.1.0",
 )
 
-# Allow all origins so any frontend can connect
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -42,39 +42,32 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ─── Request / Response models ────────────────────────────────────────────────
+FRONTEND_DIR = Path(__file__).parent / "frontend"
+
+
+# ─── Request Models ───────────────────────────────────────────────────────────
 
 class ScanRequest(BaseModel):
-    name: str
+    name: str = Field(..., min_length=2, max_length=100)
     usernames: list[str] = []
     email: str = ""
+    location: str = ""
     deep: bool = False
+
 
 class ClassifyRequest(BaseModel):
     urls: list[dict]
+    context: dict = {}
+
+
+class GenerateOneRequest(BaseModel):
+    item: dict
+
 
 class GenerateRequest(BaseModel):
     scan_results: list[dict]
 
-
-# ─── Routes ───────────────────────────────────────────────────────────────────
-
-@app.get("/")
-def root():
-    return {
-        "name": "Paáré API",
-        "version": "1.0.0",
-        "description": "AI-powered digital footprint removal tool",
-        "docs": "/docs",
-        "endpoints": {
-            "POST /scan": "Run full pipeline (Phase 1 + 2 + 3)",
-            "POST /discover": "Phase 1 — discover URLs for a person",
-            "POST /classify": "Phase 2 — classify a list of URLs",
-            "POST /generate": "Phase 3 — generate removal requests",
-            "GET  /health": "Health check",
-        }
-    }
-
+# ─── Health & API Routes ──────────────────────────────────────────────────────
 
 @app.get("/health")
 def health():
@@ -82,17 +75,14 @@ def health():
 
 
 @app.post("/discover")
-def discover_endpoint(body: ScanRequest):
-    """
-    Phase 1 — Search the web for a person's digital footprint.
-
-    Returns a list of discovered URLs with titles and snippets.
-    """
+@limiter.limit("15/hour")
+async def discover_endpoint(request: Request, body: ScanRequest):
     try:
-        results = discover(
+        results = await discover_async(
             name=body.name,
             usernames=body.usernames,
             email=body.email,
+            location=body.location,
             deep=body.deep,
         )
         return {
@@ -106,17 +96,12 @@ def discover_endpoint(body: ScanRequest):
 
 
 @app.post("/classify")
-def classify_endpoint(body: ClassifyRequest):
-    """
-    Phase 2 — Classify a list of URLs for removability.
-
-    Accepts the output of /discover directly.
-    Returns removability scores, legal basis, and suggested actions.
-    """
+@limiter.limit("20/hour")
+async def classify_endpoint(request: Request, body: ClassifyRequest):
     if not body.urls:
         raise HTTPException(status_code=400, detail="No URLs provided")
     try:
-        results = classify_urls(body.urls)
+        results = await classify_urls(body.urls, query_context=body.context)
         return {
             "success": True,
             "total": len(results),
@@ -132,22 +117,28 @@ def classify_endpoint(body: ClassifyRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/generate")
-def generate_endpoint(body: GenerateRequest):
-    """
-    Phase 3 — Generate removal requests for classified results.
+@app.post("/generate-one")
+@limiter.limit("60/hour")
+async def generate_one_endpoint(request: Request, body: GenerateOneRequest):
+    if not body.item:
+        raise HTTPException(status_code=400, detail="No item provided")
+    try:
+        result = await generate_one_request(body.item)
+        return {
+            "success": True,
+            "request": result,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
-    Accepts the output of /classify directly.
-    Returns generated emails, guides, and instruction cards.
-    """
+
+@app.post("/generate")
+@limiter.limit("15/hour")
+async def generate_endpoint(request: Request, body: GenerateRequest):
     if not body.scan_results:
         raise HTTPException(status_code=400, detail="No scan results provided")
     try:
-        output = []
-        for i, item in enumerate(body.scan_results, 1):
-            result = generate_request(item)
-            save_request(result, i)
-            output.append(result)
+        output = await generate_all_requests(body.scan_results)
         return {
             "success": True,
             "total": len(output),
@@ -158,19 +149,15 @@ def generate_endpoint(body: GenerateRequest):
 
 
 @app.post("/scan")
-def full_scan(body: ScanRequest):
-    """
-    Full pipeline — runs Phase 1 + 2 + 3 in one request.
-
-    This is the main endpoint most frontends will use.
-    Returns discovered URLs, classifications, and removal requests all at once.
-    """
+@limiter.limit("8/hour")
+async def full_scan(request: Request, body: ScanRequest):
     try:
-        # Phase 1
-        urls = discover(
+        urls = await run_in_threadpool(
+            discover,
             name=body.name,
             usernames=body.usernames,
             email=body.email,
+            location=body.location,
             deep=body.deep,
         )
         if not urls:
@@ -178,21 +165,14 @@ def full_scan(body: ScanRequest):
                 "success": True,
                 "name": body.name,
                 "total_discovered": 0,
-                "message": "No URLs found for this person.",
+                "summary": {"HIGH": 0, "MEDIUM": 0, "LOW": 0, "NONE": 0},
                 "urls": [],
                 "classifications": [],
                 "removal_requests": [],
             }
 
-        # Phase 2
-        classifications = classify_urls(urls)
-
-        # Phase 3
-        removal_requests = []
-        for i, item in enumerate(classifications, 1):
-            result = generate_request(item)
-            save_request(result, i)
-            removal_requests.append(result)
+        classifications = await classify_urls(urls)
+        removal_requests = await generate_all_requests(classifications)
 
         return {
             "success": True,
@@ -208,9 +188,28 @@ def full_scan(body: ScanRequest):
             "classifications": classifications,
             "removal_requests": removal_requests,
         }
-
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
+# ─── Frontend Static & Legal Page Routes ──────────────────────────────────────
+
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+
+    @app.get("/")
+    def serve_frontend():
+        return FileResponse(FRONTEND_DIR / "index.html")
+
+    @app.get("/terms")
+    def serve_terms():
+        return FileResponse(FRONTEND_DIR / "terms.html")
+
+    @app.get("/privacy")
+    def serve_privacy():
+        return FileResponse(FRONTEND_DIR / "privacy.html")
+
+
 if __name__ == "__main__":
+    import uvicorn
     uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)

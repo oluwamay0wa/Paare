@@ -1,9 +1,25 @@
-﻿.venv/
-.idea/
-__pycache__/
-*.pyc
+﻿# Environment & Secrets
 .env
 config.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Local scan artifacts
 discovered_urls.json
 scan_results.json
 removal_requests/
+
+# OS
+.DS_Store
+Thumbs.db
