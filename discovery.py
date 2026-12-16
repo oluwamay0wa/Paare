@@ -95,6 +95,97 @@ async def _probe_single_profile(
         return None
 
 
+async def _fetch_github_repos(client: httpx.AsyncClient, username: str) -> list[dict]:
+    """Fetches public repositories from GitHub's unauthenticated REST API."""
+    api_url = f"https://api.github.com/users/{username}/repos?sort=updated&per_page=8"
+    try:
+        resp = await client.get(api_url, headers={"Accept": "application/vnd.github+json"})
+        if resp.status_code != 200:
+            return []
+        repos = resp.json()
+        results = []
+        for repo in repos:
+            html_url = repo.get("html_url")
+            full_name = repo.get("full_name", "")
+            desc = repo.get("description") or "Public GitHub repository"
+            if html_url:
+                results.append({
+                    "url": html_url,
+                    "page_title": f"GitHub Repo: {full_name}",
+                    "snippet": f"{desc} (Language: {repo.get('language') or 'N/A'})",
+                    "source_layer": "direct_probe",
+                    "relevance_score": 9,
+                    "confidence": "EXACT",
+                })
+        return results
+    except Exception:
+        return []
+
+
+async def _probe_usernames(usernames: list[str]) -> list[dict]:
+    if not usernames:
+        return []
+
+    clean_handles = []
+    for u in usernames:
+        handle = u.strip().lstrip("@")
+        if handle and len(handle) >= 2 and handle.lower() not in [h.lower() for h in clean_handles]:
+            clean_handles.append(handle)
+
+    if not clean_handles:
+        return []
+
+    limits = httpx.Limits(max_connections=15, max_keepalive_connections=10)
+    async with httpx.AsyncClient(
+        timeout=6.5,
+        headers={"User-Agent": USER_AGENT},
+        limits=limits,
+    ) as client:
+        profile_tasks = [
+            _probe_single_profile(client, platform, handle, template, markers)
+            for handle in clean_handles
+            for platform, template, markers in PROFILE_TEMPLATES
+        ]
+        repo_tasks = [_fetch_github_repos(client, handle) for handle in clean_handles]
+
+        raw_profiles, *repo_lists = await asyncio.gather(
+            asyncio.gather(*profile_tasks),
+            *repo_tasks,
+        )
+
+        combined = [r for r in raw_profiles if r is not None]
+        for repo_batch in repo_lists:
+            combined.extend(repo_batch)
+        return combined
+
+
+async def _fetch_github_repos(client: httpx.AsyncClient, username: str) -> list[dict]:
+    """Fetches public repositories from GitHub's unauthenticated REST API."""
+    api_url = f"https://api.github.com/users/{username}/repos?sort=updated&per_page=8"
+    try:
+        resp = await client.get(api_url, headers={"Accept": "application/vnd.github+json"})
+        if resp.status_code != 200:
+            return []
+        repos = resp.json()
+        results = []
+        for repo in repos:
+            html_url = repo.get("html_url")
+            full_name = repo.get("full_name", "")
+            desc = repo.get("description") or "Public GitHub repository"
+            if html_url:
+                results.append({
+                    "url": html_url,
+                    "page_title": f"GitHub Repo: {full_name}",
+                    "snippet": f"{desc} (Language: {repo.get('language') or 'N/A'})",
+                    "source_layer": "direct_probe",
+                    "relevance_score": 9,
+                    "confidence": "EXACT",
+                })
+        return results
+    except Exception:
+        return []
+
+
 async def _probe_usernames(usernames: list[str]) -> list[dict]:
     if not usernames:
         return []
@@ -308,7 +399,7 @@ async def discover_async(
             merged[norm] = item
 
     ranked = sorted(merged.values(), key=lambda x: x.get("relevance_score", 0), reverse=True)
-    return ranked[:30]
+    return ranked[:45]
 
 
 def discover(
