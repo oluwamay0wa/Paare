@@ -133,12 +133,22 @@ def _build_queries(name: str, usernames: list[str], email: str, location: str, d
         queries.append(f'"{clean_name}"')
         if clean_loc:
             queries.append(f'"{clean_name}" "{clean_loc}"')
+        # Profiles across major networks
         queries.append(f'"{clean_name}" (site:linkedin.com OR site:instagram.com OR site:x.com OR site:facebook.com)')
+        # Individual posts, articles, comments & mentions
+        queries.append(
+            f'"{clean_name}" (site:reddit.com/r/ OR site:medium.com OR site:dev.to OR site:news.ycombinator.com OR site:quora.com)'
+        )
+        queries.append(f'"{clean_name}" ("by {clean_name}" OR "posted by" OR "author" OR "commented")')
 
     for u in usernames:
         handle = u.strip().lstrip("@")
         if handle:
             queries.append(f'"{handle}"')
+            # Handle-specific posts, threads & repos
+            queries.append(
+                f'"{handle}" (site:reddit.com/r/ OR site:x.com/*/status/ OR site:github.com/{handle}/ OR site:dev.to/{handle}/)'
+            )
 
     if clean_email:
         queries.append(f'"{clean_email}"')
@@ -154,14 +164,13 @@ def _build_queries(name: str, usernames: list[str], email: str, location: str, d
         for site in deep_sites:
             queries.append(f'"{clean_name}" {site}')
 
-    # Deduplicate while preserving order
     seen = set()
     unique_queries = []
     for q in queries:
         if q not in seen:
             seen.add(q)
             unique_queries.append(q)
-    return unique_queries[:10]
+    return unique_queries[:12]
 
 
 async def _search_brave(query: str, api_key: str, max_results: int = 8) -> list[dict]:
@@ -299,7 +308,7 @@ async def discover_async(
             merged[norm] = item
 
     ranked = sorted(merged.values(), key=lambda x: x.get("relevance_score", 0), reverse=True)
-    return ranked[:25]
+    return ranked[:30]
 
 
 def discover(

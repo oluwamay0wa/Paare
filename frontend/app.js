@@ -275,10 +275,21 @@ function renderDashboard() {
 
 function renderTable() {
   resultsBody.innerHTML = "";
-  const filtered =
-    activeFilter === "ALL"
-      ? currentRecords
-      : currentRecords.filter((r) => r.removability === activeFilter);
+  const POST_TYPES = new Set([
+    "social_post",
+    "forum_post",
+    "news_article",
+    "photo",
+    "video",
+    "other",
+  ]);
+
+  const filtered = currentRecords.filter((r) => {
+    if (activeFilter === "ALL") return true;
+    if (activeFilter === "TYPE_PROFILE") return r.content_type === "profile" || r.content_type === "data_broker";
+    if (activeFilter === "TYPE_POST") return POST_TYPES.has(r.content_type);
+    return r.removability === activeFilter;
+  });
 
   if (filtered.length === 0) {
     resultsBody.innerHTML = `<tr><td colspan="6" style="color: var(--muted); text-align:center; padding: 2rem;">No results in this category.</td></tr>`;
