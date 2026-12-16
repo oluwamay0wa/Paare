@@ -179,6 +179,7 @@ async def _classify_chunk(
                         response_mime_type="application/json",
                         response_schema=list[ClassificationItem],
                         thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
+                        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
                     ),
                 ),
                 timeout=18.0,

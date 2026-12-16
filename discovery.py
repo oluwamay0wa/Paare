@@ -167,8 +167,8 @@ def _build_queries(name: str, usernames: list[str], email: str, location: str, d
         queries.append(f'"{clean_name}"')
         if clean_loc:
             queries.append(f'"{clean_name}" "{clean_loc}"')
-        queries.append(f'"{clean_name}" (site:linkedin.com OR site:instagram.com OR site:x.com OR site:facebook.com)')
-        queries.append(f'"{clean_name}" (site:reddit.com OR site:medium.com OR site:dev.to OR site:github.com)')
+        queries.append(f'"{clean_name}" site:linkedin.com')
+        queries.append(f'"{clean_name}" site:github.com')
 
     for u in usernames:
         handle = u.strip().lstrip("@")
@@ -179,8 +179,9 @@ def _build_queries(name: str, usernames: list[str], email: str, location: str, d
         queries.append(f'"{clean_email}"')
 
     if deep and clean_name:
-        queries.append(f'"{clean_name}" ("by {clean_name}" OR "posted by" OR "author" OR "commented")')
-        queries.append(f'"{clean_name}" (site:tiktok.com OR site:youtube.com OR site:quora.com)')
+        queries.append(f'"{clean_name}" site:x.com')
+        queries.append(f'"{clean_name}" site:instagram.com')
+        queries.append(f'"{clean_name}" site:reddit.com')
 
     seen = set()
     unique_queries = []
@@ -193,10 +194,10 @@ def _build_queries(name: str, usernames: list[str], email: str, location: str, d
 
 def _search_ddgs_sync(query: str, max_results: int = 8) -> list[dict]:
     try:
-        raw = DDGS(timeout=5).text(query, max_results=max_results, backend="auto")
+        raw = DDGS(timeout=4).text(query, max_results=max_results, backend="auto")
     except Exception:
         try:
-            raw = DDGS(timeout=5).text(query, max_results=max_results, backend="html")
+            raw = DDGS(timeout=3.5).text(query, max_results=max_results, backend="html")
         except Exception as e:
             print(f"[Discovery] DDGS warning for '{query}': {e}")
             return []
