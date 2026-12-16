@@ -1,8 +1,8 @@
 """
 Paáré — Phase 1: 3-Layer Hybrid Digital Footprint Discovery
 -------------------------------------------------------------
-Layer 1: Direct async profile URL probing across major platforms (100% precision)
-Layer 2: Multi-backend metasearch (DDGS backend="auto" + optional Brave Search API)
+Layer 1: Direct async profile URL probing & GitHub repo expansion (100% precision)
+Layer 2: Fast multi-backend metasearch (DDGS + optional Brave Search API)
 Layer 3: Local relevance scoring & noise filtering before AI classification
 """
 
@@ -18,7 +18,6 @@ USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-# Direct profile templates for deterministic username verification
 PROFILE_TEMPLATES = [
     ("GitHub", "https://github.com/{u}", ["not found", "page not found"]),
     ("Reddit", "https://www.reddit.com/user/{u}", ["page not found", "nobody on reddit goes by that name"]),
@@ -71,7 +70,6 @@ async def _probe_single_profile(
         if resp.status_code != 200:
             return None
 
-        # Verify we didn't get redirected to a generic login or search page
         final_path = urlparse(str(resp.url)).path.lower()
         if any(bad in final_path for bad in ["/login", "/signin", "/404", "/search"]):
             return None
@@ -135,9 +133,9 @@ async def _probe_usernames(usernames: list[str]) -> list[dict]:
     if not clean_handles:
         return []
 
-    limits = httpx.Limits(max_connections=15, max_keepalive_connections=10)
+    limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
     async with httpx.AsyncClient(
-        timeout=6.5,
+        timeout=3.5,
         headers={"User-Agent": USER_AGENT},
         limits=limits,
     ) as client:
@@ -159,61 +157,6 @@ async def _probe_usernames(usernames: list[str]) -> list[dict]:
         return combined
 
 
-async def _fetch_github_repos(client: httpx.AsyncClient, username: str) -> list[dict]:
-    """Fetches public repositories from GitHub's unauthenticated REST API."""
-    api_url = f"https://api.github.com/users/{username}/repos?sort=updated&per_page=8"
-    try:
-        resp = await client.get(api_url, headers={"Accept": "application/vnd.github+json"})
-        if resp.status_code != 200:
-            return []
-        repos = resp.json()
-        results = []
-        for repo in repos:
-            html_url = repo.get("html_url")
-            full_name = repo.get("full_name", "")
-            desc = repo.get("description") or "Public GitHub repository"
-            if html_url:
-                results.append({
-                    "url": html_url,
-                    "page_title": f"GitHub Repo: {full_name}",
-                    "snippet": f"{desc} (Language: {repo.get('language') or 'N/A'})",
-                    "source_layer": "direct_probe",
-                    "relevance_score": 9,
-                    "confidence": "EXACT",
-                })
-        return results
-    except Exception:
-        return []
-
-
-async def _probe_usernames(usernames: list[str]) -> list[dict]:
-    if not usernames:
-        return []
-
-    clean_handles = []
-    for u in usernames:
-        handle = u.strip().lstrip("@")
-        if handle and len(handle) >= 2 and handle.lower() not in [h.lower() for h in clean_handles]:
-            clean_handles.append(handle)
-
-    if not clean_handles:
-        return []
-
-    limits = httpx.Limits(max_connections=15, max_keepalive_connections=10)
-    async with httpx.AsyncClient(
-        timeout=6.5,
-        headers={"User-Agent": USER_AGENT},
-        limits=limits,
-    ) as client:
-        tasks = [
-            _probe_single_profile(client, platform, handle, template, markers)
-            for handle in clean_handles
-            for platform, template, markers in PROFILE_TEMPLATES
-        ]
-        raw = await asyncio.gather(*tasks)
-        return [r for r in raw if r is not None]
-
-
 def _build_queries(name: str, usernames: list[str], email: str, location: str, deep: bool) -> list[str]:
     queries = []
     clean_name = name.strip()
@@ -224,36 +167,20 @@ def _build_queries(name: str, usernames: list[str], email: str, location: str, d
         queries.append(f'"{clean_name}"')
         if clean_loc:
             queries.append(f'"{clean_name}" "{clean_loc}"')
-        # Profiles across major networks
         queries.append(f'"{clean_name}" (site:linkedin.com OR site:instagram.com OR site:x.com OR site:facebook.com)')
-        # Individual posts, articles, comments & mentions
-        queries.append(
-            f'"{clean_name}" (site:reddit.com/r/ OR site:medium.com OR site:dev.to OR site:news.ycombinator.com OR site:quora.com)'
-        )
-        queries.append(f'"{clean_name}" ("by {clean_name}" OR "posted by" OR "author" OR "commented")')
+        queries.append(f'"{clean_name}" (site:reddit.com OR site:medium.com OR site:dev.to OR site:github.com)')
 
     for u in usernames:
         handle = u.strip().lstrip("@")
         if handle:
             queries.append(f'"{handle}"')
-            # Handle-specific posts, threads & repos
-            queries.append(
-                f'"{handle}" (site:reddit.com/r/ OR site:x.com/*/status/ OR site:github.com/{handle}/ OR site:dev.to/{handle}/)'
-            )
 
     if clean_email:
         queries.append(f'"{clean_email}"')
 
     if deep and clean_name:
-        deep_sites = [
-            "site:reddit.com",
-            "site:tiktok.com",
-            "site:medium.com",
-            "site:github.com",
-            "site:youtube.com",
-        ]
-        for site in deep_sites:
-            queries.append(f'"{clean_name}" {site}')
+        queries.append(f'"{clean_name}" ("by {clean_name}" OR "posted by" OR "author" OR "commented")')
+        queries.append(f'"{clean_name}" (site:tiktok.com OR site:youtube.com OR site:quora.com)')
 
     seen = set()
     unique_queries = []
@@ -261,7 +188,29 @@ def _build_queries(name: str, usernames: list[str], email: str, location: str, d
         if q not in seen:
             seen.add(q)
             unique_queries.append(q)
-    return unique_queries[:12]
+    return unique_queries[: (9 if deep else 6)]
+
+
+def _search_ddgs_sync(query: str, max_results: int = 8) -> list[dict]:
+    try:
+        raw = DDGS(timeout=5).text(query, max_results=max_results, backend="auto")
+    except Exception:
+        try:
+            raw = DDGS(timeout=5).text(query, max_results=max_results, backend="html")
+        except Exception as e:
+            print(f"[Discovery] DDGS warning for '{query}': {e}")
+            return []
+
+    return [
+        {
+            "url": r.get("href", ""),
+            "page_title": r.get("title", ""),
+            "snippet": r.get("body", ""),
+            "source_layer": "metasearch",
+        }
+        for r in (raw or [])
+        if _is_valid_result_url(r.get("href", ""))
+    ]
 
 
 async def _search_brave(query: str, api_key: str, max_results: int = 8) -> list[dict]:
@@ -272,7 +221,7 @@ async def _search_brave(query: str, api_key: str, max_results: int = 8) -> list[
     }
     params = {"q": query, "count": max_results}
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with httpx.AsyncClient(timeout=6.0) as client:
             resp = await client.get(url, headers=headers, params=params)
             if resp.status_code != 200:
                 return []
@@ -292,30 +241,9 @@ async def _search_brave(query: str, api_key: str, max_results: int = 8) -> list[
         return []
 
 
-def _search_ddgs_sync(query: str, max_results: int = 8) -> list[dict]:
-    try:
-        raw = DDGS(timeout=8).text(query, max_results=max_results, backend="auto")
-        return [
-            {
-                "url": r.get("href", ""),
-                "page_title": r.get("title", ""),
-                "snippet": r.get("body", ""),
-                "source_layer": "metasearch",
-            }
-            for r in (raw or [])
-            if _is_valid_result_url(r.get("href", ""))
-        ]
-    except Exception:
-        return []
-
-
 def _score_relevance(
     item: dict, name: str, usernames: list[str], email: str, location: str
 ) -> tuple[int, str]:
-    """
-    Scores how strongly a search result actually belongs to the target user.
-    Returns (score, confidence_tier). Score 0 means noise and gets dropped.
-    """
     if item.get("source_layer") == "direct_probe":
         return 10, "EXACT"
 
@@ -339,7 +267,6 @@ def _score_relevance(
     elif name_tokens and all(tok in haystack for tok in name_tokens):
         score += 4
     elif len(name_tokens) >= 2 and sum(1 for tok in name_tokens if tok in haystack) >= len(name_tokens) - 1:
-        # Partial token match only counts if location/keyword also appears
         if location and location.strip().lower() in haystack:
             score += 3
 
@@ -363,23 +290,34 @@ async def discover_async(
     location: str = "",
     deep: bool = False,
 ) -> list[dict]:
-    usernames = usernames or []
+    usernames = list(usernames or [])
+    clean_name = name.strip()
+
+    # Only derive slug guesses when Deep Scan is checked and no username was entered
+    if not usernames and deep and clean_name:
+        parts = [re.sub(r"[^a-z0-9]", "", p.lower()) for p in clean_name.split()]
+        parts = [p for p in parts if len(p) >= 2]
+        if len(parts) >= 2:
+            usernames = ["".join(parts)]
+
     queries = _build_queries(name, usernames, email, location, deep)
     brave_key = os.environ.get("BRAVE_API_KEY", "").strip()
 
-    # Run Layer 1 (direct username probing) and Layer 2 (search queries) concurrently
-    probe_task = asyncio.create_task(_probe_usernames(usernames))
+    sem = asyncio.Semaphore(5)
 
-    search_tasks = []
-    for q in queries:
-        if brave_key:
-            search_tasks.append(_search_brave(q, brave_key, max_results=8))
-        else:
-            search_tasks.append(asyncio.to_thread(_search_ddgs_sync, q, 8))
+    async def _bounded_search(q: str) -> list[dict]:
+        async with sem:
+            if brave_key:
+                res = await _search_brave(q, brave_key, max_results=8)
+                if res:
+                    return res
+            return await asyncio.to_thread(_search_ddgs_sync, q, 8)
+
+    probe_task = asyncio.create_task(_probe_usernames(usernames))
+    search_tasks = [_bounded_search(q) for q in queries]
 
     probe_results, *search_batches = await asyncio.gather(probe_task, *search_tasks)
 
-    # Merge, deduplicate, and score relevance
     merged: dict[str, dict] = {}
 
     for item in probe_results:
@@ -393,7 +331,7 @@ async def discover_async(
                 continue
             score, confidence = _score_relevance(item, name, usernames, email, location)
             if score == 0:
-                continue  # Discard false-positive noise before Gemini
+                continue
             item["relevance_score"] = score
             item["confidence"] = confidence
             merged[norm] = item
